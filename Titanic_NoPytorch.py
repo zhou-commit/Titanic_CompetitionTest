@@ -33,8 +33,8 @@ def find_file(name):
             return p
     raise FileNotFoundError(f"找不到 {name}，请改成你环境里的实际路径")
 
-train_df = pd.read_csv(find_file("E:\\Code\\PyCharmCode\\Titanic_Competition\\train.csv"))
-test_df = pd.read_csv(find_file("E:\\Code\\PyCharmCode\\Titanic_Competition\\test.csv"))
+train_df = pd.read_csv(find_file("train.csv"))
+test_df = pd.read_csv(find_file("test.csv"))
 print("train:", train_df.shape, "test:", test_df.shape)
 
 # ---------------- 2. 特征工程 ----------------
@@ -87,21 +87,19 @@ test_df = engineer_features(test_df)
 # 原理：家人朋友共享同一张 Ticket 号 -> 按票号分组 -> 用“组内其他人的生还情况”
 #        推测本人（比如丈夫遇难的家庭，妻子生还概率大降）。
 # 注意：训练集和测试集要拼在一起分组！因为一家人可能一半在训练集一半在测试集,
-#       分开分组会拆散家庭。这里只拼【特征列】，测试集的 Survived 本来就没有,
-#       所以不存在"偷看答案"。
+#       分开分组会拆散家庭。这里只拼【特征列】，测试集的 Survived 本来就没有,所以也就不存在答案泄露的情况
 combo = pd.concat([train_df.drop(columns=["Survived"], errors="ignore"),  # 删除训练集的标签列，然后合并训练集与测试集的特征列
                    test_df], ignore_index=True)
 y_all = pd.concat([train_df["Survived"],
-                   pd.Series([np.nan] * len(test_df))], ignore_index=True) # 测试集没有标签，用NaN占位
+                   pd.Series([np.nan] * len(test_df))], ignore_index=True)     # 测试集没有标签，用NaN占位
 
 grp = y_all.groupby(combo["Ticket"])          # 按票号分组，NaN 标签会被统计函数自动跳过
 g_sum = grp.transform("sum").fillna(0)        # 组内生还人数（只出自训练集）无生还组置0
 g_count = grp.transform("count")              # 组内“有标签(=在训练集)”的人数
 
-# ★ 防自泄露的关键一步：给训练集样本算组生存率时，必须把自己排除在外！
-#   否则“Mrs 生还=1”的组里，她本人的 1 直接进特征，模型等于看到了自己的答案,
-#   CV 会飙到 0.95+ 但 Kaggle 上原形毕露（这就是你担心的“泄露生存标签”的常见入口）。
-train_rate = (g_sum - y_all) / (g_count - 1)           # Leave-one-out(留一法)：去掉自己的组均值
+#   防自泄露的关键一步：给训练集样本算组生存率时，必须把自己排除在外
+#   否则“Mrs 生还=1”的组里，她本人的 1 直接进特征，模型等于看到了自己的答案。
+train_rate = (g_sum - y_all) / (g_count - 1)           # Leave-one-out(留一法)：去掉自己的组内生存率
 test_rate  = g_sum / g_count                           # 测试集没有自己，直接用全组
 combo["GroupSize"]   = grp.transform("size")           # 同行总人数（含测试集中的家人）
 combo["GroupRate"]   = np.where(combo.index < len(train_df),
@@ -145,6 +143,8 @@ def cv_report(name, clf):
     print(f"{name:18s} acc {r['test_acc'].mean():.4f} ± {r['test_acc'].std():.4f}"  # 输出的性能指标是（均值±标准差）
           f" | auc {r['test_auc'].mean():.4f}")
     return r["test_acc"].mean()
+# ACC与AUC的区别：ACC是“判定对了多少”，AUC是“排序排得好不好”。前者依赖一个具体阈值，后者遍历所有阈值
+# 大白话：随机抽一个真实的“生还者”和一个真实的“遇难者”，模型给生还者打的分高于遇难者的概率，就是AUC，可以用来判断模型是否真的学习到了规律
 
 # ---------------- 4. 三个基模型 ----------------
 rf = RandomForestClassifier(

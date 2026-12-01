@@ -1,7 +1,5 @@
 # ============================================================
 # Titanic 生存预测 · 浅层 MLP（PyTorch）
-# 用法：Kaggle Notebook 右侧 Add Data 搜索 "Titanic" 添加数据集，
-#       默认路径 /kaggle/input/titanic/{train,test}.csv
 # ============================================================
 import os
 import numpy as np
