@@ -1,0 +1,46 @@
+# ===== Python 缓存与临时文件 =====
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+tmp/
+*.log
+compile_check.txt
+
+# ===== 虚拟环境 / 环境相关（含本机路径信息，属于隐私）=====
+venv/
+env/
+.venv/
+environment.yml
+
+# ===== IDE 配置 =====
+# workspace.xml / settings.json 里会记录本机绝对路径、解释器位置（含Windows用户名）
+.idea/
+.vscode/
+
+# ===== 密钥与账号凭据 =====
+# 如果你用 Kaggle API（kaggle datasets download ...），凭证文件绝不能上库
+kaggle.json
+.kaggle/
+*.key
+*.pem
+.env
+credentials*
+
+# ===== 训练产物：模型权重与日志（可从代码复现，且体积大）=====
+*.pth
+*.pt
+*.ckpt
+*.onnx
+runs/
+save/
+
+# ===== 运行生成物（每次跑代码都会重新生成，不进仓库）=====
+submission.csv
+feature_importance.png
+*.pdf
+
+# ===== 系统垃圾文件 =====
+Thumbs.db
+Desktop.ini
+.DS_Store
