@@ -1,3 +1,4 @@
+import numpy as np
 import torch.nn as nn
 from torch.utils.data import TensorDataset, DataLoader
 from sklearn.model_selection import train_test_split
@@ -9,6 +10,7 @@ import torch
 # ---------------- 3. 划分数据集 + 标准化 ----------------
 # 关键习惯：scaler 只在训练集上 fit，验证集/测试集只 transform
 SEED = 42
+torch.manual_seed(SEED)      # 固定权重初始化 + DataLoader 的 shuffle，保证每次运行结果可复现
 X_tr, X_va, y_tr, y_va = train_test_split(
     X_all[:n_train], y, test_size=0.2, stratify=y, random_state=SEED)
 
@@ -38,7 +40,7 @@ class TitanicMLP(nn.Module):
             nn.Linear(64, 32),
             nn.ReLU(),
             nn.Dropout(0.3),
-            nn.Linear(32, 2),  # 2 个 logits，配合 CrossEntropyLoss
+            nn.Linear(32, 2),  
         )
 
     def forward(self, x):
@@ -51,7 +53,7 @@ optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-4)
 
 # ---------------- 5. 训练循环（五件套） ----------------
 EPOCHS, PATIENCE = 150, 20
-best_acc, best_state, bad_epochs = 0.0, None, 0   # 最好验证准确率，最佳模型参数，无用轮数
+best_auc, best_state, best_epoch, bad_epochs = -1.0, None, 0, 0   # 最好验证AUC，最佳模型参数，最佳轮次，连续无用轮数
 
 for epoch in range(1, EPOCHS + 1):
     # 训练模式：Dropout 生效
@@ -91,31 +93,57 @@ for epoch in range(1, EPOCHS + 1):
     val_auc = roc_auc_score(y_va, val_probs)    # 计算验证集的 AUC
 
     if epoch % 10 == 0 or epoch == 1:
-        print(f"Epoch {epoch:3d} | train_loss {train_loss:.4f} | val_loss{val_loss:.4f} "
-              f"| train_acc {train_acc:.4f} | val_acc {val_auc:.4f} "
-              f"| val_p {np.exp(-val_loss):.4f}")
+        print(f"Epoch {epoch:3d} | train_loss {train_loss:.4f} | val_loss {val_loss:.4f} "
+              f"| train_acc {train_acc:.4f} | val_acc {val_acc:.4f} "
+              f"| val_auc {val_auc:.4f}")
 
-    # 小数据集过拟合很快，保存最好的一轮，并做早停
-    if val_acc > best_acc:
-        best_acc, bad_epochs = val_acc, 0
+    ''' 小数据集过拟合很快，保存最好的一轮，并做早停;其中用AUC而不是accuracy来选进行优是因为：
+    验证集只有 ~140 条，accuracy差1个样本就是0.7个百分点，太容易被单点噪声带偏；AUC是连续值，对小样本波动更不敏感'''
+    if val_auc > best_auc:
+        best_auc = val_auc
+        best_epoch, bad_epochs =  epoch, 0
         best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        # detach().cpu().clone()：从计算图中分离，并将张量移动到CPU，然后进行深拷贝
     else:
-        bad_epochs += 1
-        if bad_epochs >= PATIENCE:
-            print(f"早停于 epoch {epoch}，最佳验证准确率 {best_acc:.4f}")
+        bad_epochs += 1                # 无进步轮次累加（是连续轮次，不是总轮次）
+        if bad_epochs >= PATIENCE:     # 连续20个轮次都没有提升就停止
+            print(f"早停于 epoch {epoch}，最佳验证 AUC {best_auc:.4f}（出现在第 {best_epoch} 轮）")
             break
 
-model.load_state_dict(best_state)
+# 极端情况保险：万一150轮里AUC始终没超过初始值，best_state会是None
+if best_state is not None:
+    model.load_state_dict(best_state)      # 将权重回滚到最佳的那一轮
+
+# 早停时上面打印的是“当轮”分数，不一定是最佳模型的表现，这里用最佳权重在验证集上重算一次
+model.eval()
+with torch.no_grad():
+    val_logits_best = model(torch.from_numpy(X_va).to(device))  
+    best_val_loss = criterion(val_logits_best, torch.from_numpy(y_va).to(device)).item()
+    best_val_probs = torch.softmax(val_logits_best, dim=1)[:, 1].cpu().numpy()
+best_val_acc = accuracy_score(y_va, (best_val_probs >= 0.5).astype(int))
+best_val_auc = roc_auc_score(y_va, best_val_probs)
+print(f"最佳模型（epoch {best_epoch}）| val_loss {best_val_loss:.4f} "
+      f"| val_acc {best_val_acc:.4f} | val_auc {best_val_auc:.4f}")
+
+# 阈值0.5不一定最优（类别不平衡时尤其如此）：在验证集上扫一遍，挑准确率最高的阈值
+threshold_grid = np.linspace(0.05, 0.95, 91)          
+best_thr, best_thr_acc = 0.5, best_val_acc            
+for t in threshold_grid:
+    acc_t = accuracy_score(y_va, (best_val_probs >= t).astype(int))
+    # 准确率并列时优先选更接近0.5的阈值，避免为了1个样本把阈值推到极端值
+    if acc_t > best_thr_acc or (acc_t == best_thr_acc and abs(t - 0.5) < abs(best_thr - 0.5)):
+        best_thr, best_thr_acc = t, acc_t
+print(f"验证集最优阈值：{best_thr:.2f}（val_acc {best_thr_acc:.4f}，阈值 0.5 时 {best_val_acc:.4f}）")
 
 # ---------------- 6. 测试集推理 + 生成提交文件 ----------------
 model.eval()
 with torch.no_grad():
-    test_logits = model(torch.from_numpy(X_test).to(device))
-    test_probs = torch.softmax(test_logits, dim=1)[:, 1].cpu().numpy()
+    test_logits = model(torch.from_numpy(X_test).to(device))           # 输出的是未归一化的logits（418×2）
+    test_probs = torch.softmax(test_logits, dim=1)[:, 1].cpu().numpy() # 沿类别归一化，取索引为1的那一列生存的概率
 
 submission = pd.DataFrame({
     "PassengerId": test_df["PassengerId"],
-    "Survived": (test_probs >= 0.5).astype(int),
+    "Survived": (test_probs >= best_thr).astype(int),   # 用验证集挑出的阈值，而不是死板的0.5
 })
 submission.to_csv("submission.csv", index=False)
 print(submission.head())
