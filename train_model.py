@@ -6,6 +6,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import accuracy_score, roc_auc_score
 from features_draft import *
 import torch
+from torch.optim.lr_scheduler import CosineAnnealingLR
 
 # ---------------- 3. 划分数据集 + 标准化 ----------------
 # 关键习惯：scaler 只在训练集上 fit，验证集/测试集只 transform
@@ -42,7 +43,6 @@ class TitanicMLP(nn.Module):
             nn.Dropout(0.3),
             nn.Linear(32, 2),  
         )
-
     def forward(self, x):
         return self.net(x)
 
@@ -53,6 +53,7 @@ optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-4)
 
 # ---------------- 5. 训练循环（五件套） ----------------
 EPOCHS, PATIENCE = 150, 20
+scheduler = CosineAnnealingLR(optimizer, T_max=60, eta_min=1e-5)
 best_auc, best_state, best_epoch, bad_epochs = -1.0, None, 0, 0   # 最好验证AUC，最佳模型参数，最佳轮次，连续无用轮数
 
 for epoch in range(1, EPOCHS + 1):
@@ -92,13 +93,14 @@ for epoch in range(1, EPOCHS + 1):
     val_acc = accuracy_score(y_va, (val_probs >= 0.5).astype(int))  # 将概率转换为二分类标签（概率≥0.5视为生还1，否则为0）
     val_auc = roc_auc_score(y_va, val_probs)    # 计算验证集的 AUC
 
+    cur_lr = scheduler.get_last_lr()[0]         # 用来监控余弦退火的lr的变化
     if epoch % 10 == 0 or epoch == 1:
         print(f"Epoch {epoch:3d} | train_loss {train_loss:.4f} | val_loss {val_loss:.4f} "
               f"| train_acc {train_acc:.4f} | val_acc {val_acc:.4f} "
-              f"| val_auc {val_auc:.4f}")
+              f"| val_auc {val_auc:.4f} | lr {cur_lr:.4f}")
 
     ''' 小数据集过拟合很快，保存最好的一轮，并做早停;其中用AUC而不是accuracy来选进行优是因为：
-    验证集只有 ~140 条，accuracy差1个样本就是0.7个百分点，太容易被单点噪声带偏；AUC是连续值，对小样本波动更不敏感'''
+    验证集只有179条，accuracy差1个样本就是0.559个百分点，太容易被单点噪声带偏；AUC是连续值，对小样本波动更不敏感'''
     if val_auc > best_auc:
         best_auc = val_auc
         best_epoch, bad_epochs =  epoch, 0
@@ -109,6 +111,9 @@ for epoch in range(1, EPOCHS + 1):
         if bad_epochs >= PATIENCE:     # 连续20个轮次都没有提升就停止
             print(f"早停于 epoch {epoch}，最佳验证 AUC {best_auc:.4f}（出现在第 {best_epoch} 轮）")
             break
+
+    if scheduler is not None:
+        scheduler.step()
 
 # 极端情况保险：万一150轮里AUC始终没超过初始值，best_state会是None
 if best_state is not None:
